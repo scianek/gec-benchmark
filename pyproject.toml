@@ -3,6 +3,8 @@ name = "gec-benchmark"
 version = "0.1.0"
 description = "Benchmark GEC tagger checkpoints on BEA-2019 and CoNLL-2014"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Mateusz Ścianek", email = "scianek@protonmail.com" }]
 keywords = [
     "grammatical error correction",
