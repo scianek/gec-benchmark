@@ -1,0 +1,36 @@
+[project]
+name = "gec-benchmark"
+version = "0.1.0"
+description = "Benchmark GEC tagger checkpoints on BEA-2019 and CoNLL-2014"
+readme = "README.md"
+authors = [{ name = "Mateusz Ścianek", email = "scianek@protonmail.com" }]
+keywords = [
+    "grammatical error correction",
+    "benchmark",
+    "evaluation",
+    "transformers",
+]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "gec-scorer @ git+https://github.com/scianek/gec-scorer",
+    "gec-tagger @ git+https://github.com/scianek/gec-tagger",
+]
+
+[project.urls]
+Repository = "https://github.com/scianek/gec-benchmark"
+Issues = "https://github.com/scianek/gec-benchmark/issues"
+
+[tool.uv.sources]
+gec-scorer = { path = "../gec-scorer", editable = true }
+gec-tagger = { path = "../gec-tagger", editable = true }
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+
+[[tool.uv.index]]
+url = "https://download.pytorch.org/whl/cu124"
