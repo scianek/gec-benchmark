@@ -1,7 +1,8 @@
-"""Grid search over inference thresholds."""
+"""Grid search over inference thresholds and how they are stored."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,16 @@ class TunedParams:
     min_error_prob: float
     f05: float
 
+    def as_dict(self) -> dict[str, float]:
+        return {
+            "keep_confidence": self.keep_confidence,
+            "min_error_prob": self.min_error_prob,
+            "f05": round(self.f05, 6),
+        }
+
+    def cache_suffix(self) -> str:
+        return f"kc{self.keep_confidence:g}.mep{self.min_error_prob:g}"
+
 
 def tune_checkpoint(
     checkpoint: Path,
@@ -39,3 +50,17 @@ def tune_checkpoint(
         on_trial=on_trial,
     )
     return TunedParams(result.keep_confidence, result.min_error_prob, result.best.f_beta)
+
+
+def load_tuning(path: Path) -> dict[str, TunedParams]:
+    """Thresholds stored by an earlier run."""
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {name: TunedParams(**entry) for name, entry in data["checkpoints"].items()}
+
+
+def write_tuning(path: Path, tuned: dict[str, TunedParams]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"checkpoints": {name: params.as_dict() for name, params in tuned.items()}}
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

@@ -22,6 +22,7 @@ dependencies = [
     "gec-scorer @ git+https://github.com/scianek/gec-scorer",
     "gec-tagger @ git+https://github.com/scianek/gec-tagger",
     "matplotlib>=3.9",
+    "torch",
 ]
 
 [project.urls]

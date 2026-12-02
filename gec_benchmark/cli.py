@@ -22,7 +22,10 @@ from gec_benchmark.report import (
 from gec_benchmark.tuning import (
     KEEP_CONFIDENCE_GRID,
     MIN_ERROR_PROB_GRID,
+    TunedParams,
+    load_tuning,
     tune_checkpoint,
+    write_tuning,
 )
 
 
@@ -41,7 +44,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--conll", type=Path, required=True, help="CoNLL-2014 M2 gold file"
     )
     parser.add_argument("--output", type=Path, required=True, help="results directory")
+    parser.add_argument(
+        "--cache", type=Path, required=True, help="directory for cached corrections"
+    )
     parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument(
+        "--retune", action="store_true", help="ignore stored thresholds"
+    )
+    parser.add_argument("--force", action="store_true", help="ignore cached corrections")
     return parser
 
 
@@ -62,22 +72,32 @@ def main() -> None:
     if not checkpoints:
         raise SystemExit(f"no checkpoints found under {args.checkpoints}")
 
-    def report(trial) -> None:
+    tuning_path = args.output / "tuning.json"
+    tuned: dict[str, TunedParams] = {} if args.retune else load_tuning(tuning_path)
+    pending = [checkpoint for checkpoint in checkpoints if checkpoint.name not in tuned]
+    if pending:
+        def report(trial) -> None:
+            print(
+                f"  keep_confidence={trial.keep_confidence:.2f} "
+                f"min_error_prob={trial.min_error_prob:.2f} "
+                f"F0.5={percent(trial.result.f_beta)}",
+                flush=True,
+            )
+
+        trials = len(KEEP_CONFIDENCE_GRID) * len(MIN_ERROR_PROB_GRID)
         print(
-            f"  keep_confidence={trial.keep_confidence:.2f} "
-            f"min_error_prob={trial.min_error_prob:.2f} "
-            f"F0.5={percent(trial.result.f_beta)}",
+            f"tuning {len(pending)} checkpoint(s) on {bea.name}: "
+            f"{trials} trials each",
             flush=True,
         )
-
-    trials = len(KEEP_CONFIDENCE_GRID) * len(MIN_ERROR_PROB_GRID)
-    print(f"tuning on {bea.name}: {trials} trials per checkpoint", flush=True)
-    tuned = {}
-    for checkpoint in checkpoints:
-        print(checkpoint.name, flush=True)
-        tuned[checkpoint.name] = tune_checkpoint(
-            checkpoint, bea, args.batch_size, on_trial=report
-        )
+        for checkpoint in pending:
+            print(checkpoint.name, flush=True)
+            tuned[checkpoint.name] = tune_checkpoint(
+                checkpoint, bea, args.batch_size, on_trial=report
+            )
+            write_tuning(tuning_path, tuned)
+    else:
+        print(f"all checkpoints already tuned in {tuning_path}", flush=True)
 
     sources = {dataset.name: load_m2(dataset.m2)[0] for dataset in datasets}
     for dataset in datasets:
@@ -89,8 +109,14 @@ def main() -> None:
         scores = {}
         for dataset in datasets:
             print(f"{checkpoint.name} / {dataset.name}", flush=True)
-            hypotheses = run_inference(
-                checkpoint, sources[dataset.name], params, args.batch_size
+            hypotheses, _ = run_inference(
+                checkpoint,
+                sources[dataset.name],
+                args.cache
+                / f"{checkpoint.name}.{dataset.name}.{params.cache_suffix()}.txt",
+                params,
+                force=args.force,
+                batch_size=args.batch_size,
             )
             scores[dataset.name] = score(
                 hypotheses,

@@ -1073,6 +1073,8 @@ dependencies = [
     { name = "gec-tagger" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "torch", version = "2.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 
 [package.metadata]
@@ -1080,6 +1082,7 @@ requires-dist = [
     { name = "gec-scorer", editable = "../gec-scorer" },
     { name = "gec-tagger", editable = "../gec-tagger" },
     { name = "matplotlib", specifier = ">=3.9" },
+    { name = "torch" },
 ]
 
 [[package]]
