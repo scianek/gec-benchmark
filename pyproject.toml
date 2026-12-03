@@ -32,6 +32,9 @@ Issues = "https://github.com/scianek/gec-benchmark/issues"
 [project.scripts]
 gec-benchmark = "gec_benchmark.cli:main"
 
+[dependency-groups]
+dev = ["pytest>=8"]
+
 [tool.uv.sources]
 gec-scorer = { path = "../gec-scorer", editable = true }
 gec-tagger = { path = "../gec-tagger", editable = true }
