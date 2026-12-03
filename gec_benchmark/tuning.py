@@ -52,15 +52,21 @@ def tune_checkpoint(
     return TunedParams(result.keep_confidence, result.min_error_prob, result.best.f_beta)
 
 
-def load_tuning(path: Path) -> dict[str, TunedParams]:
-    """Thresholds stored by an earlier run."""
+def load_tuning(path: Path) -> tuple[str, dict[str, TunedParams]] | None:
+    """The tuning corpus name and thresholds of an earlier run."""
     if not path.is_file():
-        return {}
+        return None
     data = json.loads(path.read_text(encoding="utf-8"))
-    return {name: TunedParams(**entry) for name, entry in data["checkpoints"].items()}
+    tuned = {
+        name: TunedParams(**entry) for name, entry in data["checkpoints"].items()
+    }
+    return data["tune_on"], tuned
 
 
-def write_tuning(path: Path, tuned: dict[str, TunedParams]) -> None:
+def write_tuning(path: Path, tune_on: str, tuned: dict[str, TunedParams]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"checkpoints": {name: params.as_dict() for name, params in tuned.items()}}
+    data = {
+        "tune_on": tune_on,
+        "checkpoints": {name: params.as_dict() for name, params in tuned.items()},
+    }
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

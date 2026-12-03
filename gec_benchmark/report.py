@@ -23,6 +23,7 @@ class ModelResult:
     name: str
     params: TunedParams
     scores: dict[str, ScoreResult]
+    tokens_per_second: float
 
     def f05(self, dataset: str) -> float:
         return self.scores[dataset].f_beta
@@ -52,7 +53,7 @@ def pareto_frontier(
 
 
 def markdown_table(results: list[ModelResult], datasets: tuple[Dataset, ...]) -> str:
-    header = ["model"]
+    header = ["checkpoint", "tok/s"]
     for dataset in datasets:
         header += [
             f"{dataset.name} P",
@@ -65,7 +66,7 @@ def markdown_table(results: list[ModelResult], datasets: tuple[Dataset, ...]) ->
         "| --- |" + " ---: |" * (len(header) - 1),
     ]
     for result in results:
-        cells = [result.name]
+        cells = [result.name, f"{result.tokens_per_second:.0f}"]
         for dataset in datasets:
             metrics = result.scores[dataset.name]
             cells += [
@@ -95,13 +96,19 @@ def render_markdown(
     results: list[ModelResult],
     frontier: list[ModelResult],
     datasets: tuple[Dataset, ...],
+    tune_dataset: Dataset,
+    speed_note: str,
 ) -> str:
     lines = [
         "# GEC tagger benchmark",
         "",
         "Precision, recall and F0.5 in percent. BEA-2019 is scored with ERRANT "
-        "and CoNLL-2014 with the MaxMatch scorer, after tuning both inference "
-        "parameters on the BEA-2019 dev set.",
+        "and CoNLL-2014 with the MaxMatch scorer.",
+        "",
+        f"Thresholds were tuned per checkpoint on {tune_dataset.name}, so its "
+        "F0.5 is tuned in-sample.",
+        "",
+        speed_note,
         "",
         markdown_table(results, datasets),
         "",
@@ -127,7 +134,13 @@ def render_markdown(
 def write_csv(
     results: list[ModelResult], path: Path, datasets: tuple[Dataset, ...]
 ) -> None:
-    header = ["model", "keep_confidence", "min_error_prob", "tuning_f0.5"]
+    header = [
+        "model",
+        "keep_confidence",
+        "min_error_prob",
+        "tuning_f0.5",
+        "tokens_per_second",
+    ]
     for dataset in datasets:
         header += [
             f"{dataset.name}_precision",
@@ -144,6 +157,7 @@ def write_csv(
                 f"{result.params.keep_confidence:.2f}",
                 f"{result.params.min_error_prob:.2f}",
                 f"{result.params.f05:.6f}",
+                f"{result.tokens_per_second:.2f}",
             ]
             for dataset in datasets:
                 metrics = result.scores[dataset.name]
