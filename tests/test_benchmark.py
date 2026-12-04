@@ -11,12 +11,15 @@ from gec_scorer import ScoreResult
 
 from gec_benchmark import cli, inference, tuning
 from gec_benchmark.checkpoints import find_checkpoints
-from gec_benchmark.datasets import Dataset
+from gec_benchmark.datasets import Dataset, collect_datasets
 from gec_benchmark.inference import run_inference
 from gec_benchmark.report import (
     ModelResult,
     markdown_table,
     pareto_frontier,
+    plot_pareto,
+    render_markdown,
+    tuning_table,
     write_csv,
 )
 from gec_benchmark.tuning import TunedParams, load_tuning, write_tuning
@@ -54,25 +57,51 @@ def test_find_checkpoints_uses_model_weights(tmp_path: Path) -> None:
     assert found == ["a", "b"]
 
 
-def test_pareto_frontier_drops_dominated_checkpoints() -> None:
-    datasets = (dataset("a"), dataset("b"))
+def test_pareto_frontier_trades_f05_against_speed() -> None:
+    bea = dataset("bea")
     results = [
-        scored("fast", a=0.60, b=0.40),
-        scored("balanced", a=0.55, b=0.55),
-        scored("slow", a=0.40, b=0.60),
-        scored("dominated", a=0.50, b=0.30),
+        scored("fast", speed=800.0, bea=0.50),
+        scored("balanced", speed=300.0, bea=0.55),
+        scored("accurate", speed=100.0, bea=0.60),
+        scored("dominated", speed=200.0, bea=0.50),
     ]
 
-    frontier = {result.name for result in pareto_frontier(results, datasets)}
+    frontier = {result.name for result in pareto_frontier(results, bea)}
 
-    assert frontier == {"fast", "balanced", "slow"}
+    assert frontier == {"fast", "balanced", "accurate"}
 
 
-def test_pareto_frontier_keeps_one_of_equal_checkpoints() -> None:
-    datasets = (dataset("a"), dataset("b"))
-    results = [scored("x", a=0.5, b=0.5), scored("y", a=0.5, b=0.5)]
+def test_pareto_frontier_drops_a_slower_equally_accurate_checkpoint() -> None:
+    bea = dataset("bea")
+    results = [
+        scored("quick", speed=600.0, bea=0.55),
+        scored("slow", speed=150.0, bea=0.55),
+    ]
 
-    assert len(pareto_frontier(results, datasets)) == 1
+    frontier = [result.name for result in pareto_frontier(results, bea)]
+
+    assert frontier == ["quick"]
+
+
+def test_pareto_frontier_is_computed_per_corpus() -> None:
+    bea, conll = dataset("bea"), dataset("conll")
+    results = [
+        scored("quick", speed=600.0, bea=0.50, conll=0.40),
+        scored("careful", speed=300.0, bea=0.45, conll=0.60),
+    ]
+
+    assert [result.name for result in pareto_frontier(results, bea)] == ["quick"]
+    assert len(pareto_frontier(results, conll)) == 2
+
+
+def test_pareto_frontier_keeps_equal_checkpoints() -> None:
+    bea = dataset("bea")
+    results = [
+        scored("x", speed=400.0, bea=0.5),
+        scored("y", speed=400.0, bea=0.5),
+    ]
+
+    assert len(pareto_frontier(results, bea)) == 2
 
 
 def test_tuning_round_trip(tmp_path: Path) -> None:
@@ -229,80 +258,86 @@ def test_force_reruns_inference_and_rewrites_cache(tmp_path: Path, monkeypatch) 
     assert stored["batch_size"] == 8
 
 
-def test_benchmark_requires_a_cache_directory() -> None:
+def test_collect_datasets_builds_corpora(tmp_path: Path) -> None:
+    bea = tmp_path / "bea.m2"
+    bea.write_text("S\n", encoding="utf-8")
+    conll = tmp_path / "conll.m2"
+    conll.write_text("S\n", encoding="utf-8")
+
+    datasets = collect_datasets(
+        [["bea", str(bea), "errant"], ["conll", str(conll), "m2"]]
+    )
+
+    assert [(d.name, d.m2, d.metric) for d in datasets] == [
+        ("bea", bea, "errant"),
+        ("conll", conll, "m2"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("specs", "message"),
+    [
+        ([["x", "a.m2", "m2"], ["x", "b.m2", "m2"]], "duplicate"),
+        ([["x", "a.m2", "bleu"]], "unknown metric"),
+        ([["x", "missing.m2", "m2"]], "not found"),
+        ([["x/y", "a.m2", "m2"]], "corpus name"),
+    ],
+)
+def test_collect_datasets_rejects_bad_specs(tmp_path: Path, specs, message) -> None:
+    for name in ("a.m2", "b.m2"):
+        (tmp_path / name).write_text("S\n", encoding="utf-8")
+    specs = [[label, str(tmp_path / path), metric] for label, path, metric in specs]
+
+    with pytest.raises(SystemExit, match=message):
+        collect_datasets(specs)
+
+
+def test_benchmark_requires_at_least_one_corpus() -> None:
     with pytest.raises(SystemExit):
-        cli.build_parser().parse_args(
-            [
-                "benchmark",
-                "--checkpoints",
-                "runs",
-                "--bea",
-                "bea.m2",
-                "--conll",
-                "conll.m2",
-                "--output",
-                "results",
-            ]
-        )
+        cli.build_parser().parse_args(["benchmark", "--checkpoints", "runs"])
 
 
-def test_benchmark_parses_paths() -> None:
+def test_benchmark_accepts_repeated_corpora() -> None:
     args = cli.build_parser().parse_args(
         [
             "benchmark",
             "--checkpoints",
             "runs",
-            "--bea",
+            "--data",
+            "bea",
             "bea.m2",
-            "--conll",
+            "errant",
+            "--data",
+            "conll",
             "conll.m2",
-            "--output",
-            "results",
-            "--cache",
-            "cache/hypotheses",
+            "m2",
         ]
     )
 
-    assert args.bea == Path("bea.m2")
-    assert args.conll == Path("conll.m2")
+    assert args.data == [["bea", "bea.m2", "errant"], ["conll", "conll.m2", "m2"]]
+    assert args.output == Path("results")
     assert args.cache == Path("cache/hypotheses")
 
 
-def test_tune_defaults_to_bea() -> None:
+def test_tune_takes_a_single_corpus() -> None:
     args = cli.build_parser().parse_args(
         [
             "tune",
             "--checkpoints",
             "runs",
-            "--bea",
+            "--tuning-data",
+            "bea",
             "bea.m2",
-            "--conll",
-            "conll.m2",
-            "--output",
-            "results",
+            "errant",
         ]
     )
 
-    assert args.tune_on == "bea"
+    assert args.tuning_data == ["bea", "bea.m2", "errant"]
+    assert args.output == Path("results")
     assert args.retune is False
 
 
-def test_tune_requires_an_output_directory() -> None:
-    with pytest.raises(SystemExit):
-        cli.build_parser().parse_args(
-            [
-                "tune",
-                "--checkpoints",
-                "runs",
-                "--bea",
-                "bea.m2",
-                "--conll",
-                "conll.m2",
-            ]
-        )
-
-
-def test_table_and_csv_have_a_block_per_dataset(tmp_path: Path) -> None:
+def test_table_and_csv_have_a_block_per_corpus(tmp_path: Path) -> None:
     datasets = (dataset("bea"), dataset("conll"))
     results = [scored("m", bea=0.5, conll=0.4)]
 
@@ -315,7 +350,40 @@ def test_table_and_csv_have_a_block_per_dataset(tmp_path: Path) -> None:
 
     path = tmp_path / "results.csv"
     write_csv(results, path, datasets)
-    assert path.read_text(encoding="utf-8").splitlines()[0].startswith(
-        "model,keep_confidence,min_error_prob,tuning_f0.5,tokens_per_second,"
-        "bea_precision,"
+    assert (
+        path.read_text(encoding="utf-8")
+        .splitlines()[0]
+        .startswith(
+            "model,keep_confidence,min_error_prob,tuning_f0.5,tokens_per_second,bea_precision,"
+        )
     )
+
+
+def test_render_markdown_includes_tuning_and_frontier() -> None:
+    bea = dataset("bea")
+    results = [scored("m", bea=0.5)]
+    frontiers = {"bea": results}
+
+    text = render_markdown(results, frontiers, (bea,), "bea", "Speed note.")
+
+    assert "bea F0.5 is tuned in-sample." in text
+    assert tuning_table(results).splitlines()[0] == (
+        "| model | keep_confidence | min_error_prob | tuning F0.5 |"
+    )
+    assert "Speed note." in text
+    assert "- m: 50.00 at 500 tokens/s" in text
+
+
+def test_plot_pareto_writes_png(tmp_path: Path) -> None:
+    bea = dataset("bea")
+    results = [
+        scored("fast-clang8", speed=800.0, bea=0.50),
+        scored("balanced-v2", speed=300.0, bea=0.55),
+        scored("accurate", speed=100.0, bea=0.60),
+    ]
+
+    path = tmp_path / "pareto-bea.png"
+    plot_pareto(results, pareto_frontier(results, bea), bea, path)
+
+    assert path.is_file()
+    assert path.stat().st_size > 0

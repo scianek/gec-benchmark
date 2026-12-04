@@ -49,7 +49,9 @@ def tune_checkpoint(
         reextract_gold=dataset.reextract_gold,
         on_trial=on_trial,
     )
-    return TunedParams(result.keep_confidence, result.min_error_prob, result.best.f_beta)
+    return TunedParams(
+        result.keep_confidence, result.min_error_prob, result.best.f_beta
+    )
 
 
 def load_tuning(path: Path) -> tuple[str, dict[str, TunedParams]] | None:
@@ -57,16 +59,14 @@ def load_tuning(path: Path) -> tuple[str, dict[str, TunedParams]] | None:
     if not path.is_file():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
-    tuned = {
-        name: TunedParams(**entry) for name, entry in data["checkpoints"].items()
-    }
-    return data["tune_on"], tuned
+    tuned = {name: TunedParams(**entry) for name, entry in data["checkpoints"].items()}
+    return data["tuning_data"], tuned
 
 
-def write_tuning(path: Path, tune_on: str, tuned: dict[str, TunedParams]) -> None:
+def write_tuning(path: Path, tuning_data: str, tuned: dict[str, TunedParams]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {
-        "tune_on": tune_on,
+        "tuning_data": tuning_data,
         "checkpoints": {name: params.as_dict() for name, params in tuned.items()},
     }
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

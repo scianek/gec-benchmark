@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from gec_scorer import load_m2, score
+from gec_scorer import METRICS, load_m2, score
 
 from gec_benchmark.checkpoints import find_checkpoints
-from gec_benchmark.datasets import Dataset
+from gec_benchmark.datasets import Dataset, collect_datasets
 from gec_benchmark.inference import InferenceTiming, run_inference
 from gec_benchmark.report import (
     ModelResult,
@@ -31,22 +31,21 @@ from gec_benchmark.tuning import (
 
 def run_tune(
     args: argparse.Namespace,
-    datasets: tuple[Dataset, ...],
+    tuning_dataset: Dataset,
     checkpoints: list[Path],
 ) -> None:
-    tune_dataset = next(dataset for dataset in datasets if dataset.name == args.tune_on)
     tuning_path = args.output / "tuning.json"
 
     tuned: dict[str, TunedParams] = {}
     stored = None if args.retune else load_tuning(tuning_path)
     if stored is not None:
         stored_on, params = stored
-        if stored_on == args.tune_on:
+        if stored_on == tuning_dataset.name:
             tuned = params
         else:
             print(
-                f"{tuning_path} was tuned on {stored_on}, not {args.tune_on}; "
-                "retuning",
+                f"{tuning_path} was tuned on {stored_on}, not "
+                f"{tuning_dataset.name}; retuning",
                 flush=True,
             )
 
@@ -65,16 +64,16 @@ def run_tune(
 
     trials = len(KEEP_CONFIDENCE_GRID) * len(MIN_ERROR_PROB_GRID)
     print(
-        f"tuning {len(pending)} checkpoint(s) on {tune_dataset.name}: "
+        f"tuning {len(pending)} checkpoint(s) on {tuning_dataset.name}: "
         f"{trials} trials each",
         flush=True,
     )
     for checkpoint in pending:
         print(checkpoint.name, flush=True)
         tuned[checkpoint.name] = tune_checkpoint(
-            checkpoint, tune_dataset, args.batch_size, on_trial=report
+            checkpoint, tuning_dataset, args.batch_size, on_trial=report
         )
-        write_tuning(tuning_path, args.tune_on, tuned)
+        write_tuning(tuning_path, tuning_dataset.name, tuned)
 
 
 def run_benchmark(
@@ -87,15 +86,7 @@ def run_benchmark(
     if stored is None:
         raise SystemExit(f"no tuned thresholds at {tuning_path}; run 'tune' first")
 
-    tune_on, tuned = stored
-    tune_dataset = next(
-        (dataset for dataset in datasets if dataset.name == tune_on), None
-    )
-    if tune_dataset is None:
-        raise SystemExit(
-            f"{tuning_path} was tuned on {tune_on}, which is not one of the datasets"
-        )
-
+    tuning_data, tuned = stored
     missing = [
         checkpoint.name for checkpoint in checkpoints if checkpoint.name not in tuned
     ]
@@ -162,26 +153,34 @@ def run_benchmark(
         )
 
     results.sort(key=lambda result: result.mean_f05, reverse=True)
-    frontier = pareto_frontier(results, datasets)
+    frontiers = {
+        dataset.name: pareto_frontier(results, dataset) for dataset in datasets
+    }
 
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "results.md").write_text(
-        render_markdown(results, frontier, datasets, tune_dataset, speed_note), encoding="utf-8"
+        render_markdown(results, frontiers, datasets, tuning_data, speed_note),
+        encoding="utf-8",
     )
     write_csv(results, args.output / "results.csv", datasets)
-    plot_pareto(results, frontier, args.output / "pareto.png", datasets)
+    written = ["results.md", "results.csv"]
+    for dataset in datasets:
+        name = f"pareto-{dataset.name}.png"
+        plot_pareto(results, frontiers[dataset.name], dataset, args.output / name)
+        written.append(name)
 
     print()
     print(markdown_table(results, datasets))
     print()
     print("Pareto frontier:")
-    for result in frontier:
-        print(
-            f"  {result.name}: {datasets[0].name} "
-            f"{percent(result.f05(datasets[0].name))}, "
-            f"{datasets[1].name} {percent(result.f05(datasets[1].name))}"
-        )
-    print(f"\nwrote {args.output}/results.md, results.csv and pareto.png")
+    for dataset in datasets:
+        print(f"  {dataset.name}:")
+        for result in frontiers[dataset.name]:
+            print(
+                f"    {result.name}: {percent(result.f05(dataset.name))} "
+                f"at {result.tokens_per_second:.0f} tokens/s"
+            )
+    print(f"\nwrote {', '.join(written)} in {args.output}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -193,35 +192,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="directory holding one trained run per checkpoint",
     )
     common.add_argument(
-        "--bea", type=Path, required=True, help="BEA-2019 dev M2 gold file"
+        "--output", type=Path, default=Path("results"), help="results directory"
     )
-    common.add_argument(
-        "--conll", type=Path, required=True, help="CoNLL-2014 M2 gold file"
-    )
-    common.add_argument("--output", type=Path, required=True, help="results directory")
     common.add_argument("--batch-size", type=int, default=128)
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Benchmark GEC tagger checkpoints across M2 corpora."
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     tune_parser = subparsers.add_parser(
         "tune", parents=[common], help="grid search inference thresholds"
     )
     tune_parser.add_argument(
-        "--tune-on",
-        choices=("bea", "conll"),
-        default="bea",
-        help="dataset the thresholds are tuned on",
+        "--tuning-data",
+        dest="tuning_data",
+        nargs=3,
+        metavar=("NAME", "GOLD_M2", "METRIC"),
+        required=True,
+        help=f"corpus the thresholds are tuned on (METRIC: {', '.join(METRICS)})",
     )
     tune_parser.add_argument(
         "--retune", action="store_true", help="ignore stored thresholds"
     )
 
     benchmark_parser = subparsers.add_parser(
-        "benchmark", parents=[common], help="score both datasets with tuned thresholds"
+        "benchmark", parents=[common], help="score corpora with tuned thresholds"
     )
     benchmark_parser.add_argument(
-        "--cache", type=Path, required=True, help="directory for cached corrections"
+        "--data",
+        nargs=3,
+        action="append",
+        metavar=("NAME", "GOLD_M2", "METRIC"),
+        required=True,
+        help=f"corpus to score, repeatable (METRIC: {', '.join(METRICS)})",
+    )
+    benchmark_parser.add_argument(
+        "--cache",
+        type=Path,
+        default=Path("cache/hypotheses"),
+        help="directory for cached corrections",
     )
     benchmark_parser.add_argument(
         "--force", action="store_true", help="ignore cached corrections"
@@ -231,23 +241,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    datasets = (
-        Dataset("bea", args.bea, "errant"),
-        Dataset("conll", args.conll, "m2"),
-    )
+
+    if args.command == "tune":
+        tuning_dataset = collect_datasets([args.tuning_data])[0]
+        datasets = (tuning_dataset,)
+    else:
+        datasets = collect_datasets(args.data)
 
     if not args.checkpoints.is_dir():
         raise SystemExit(f"checkpoints directory not found: {args.checkpoints}")
-    for dataset in datasets:
-        if not dataset.m2.is_file():
-            raise SystemExit(f"dataset not found: {dataset.m2}")
 
     checkpoints = find_checkpoints(args.checkpoints)
     if not checkpoints:
         raise SystemExit(f"no checkpoints found under {args.checkpoints}")
 
     if args.command == "tune":
-        run_tune(args, datasets, checkpoints)
+        run_tune(args, datasets[0], checkpoints)
     else:
         run_benchmark(args, datasets, checkpoints)
 

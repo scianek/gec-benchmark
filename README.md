@@ -1,75 +1,122 @@
 # gec-benchmark
 
-Benchmarks GEC tagger checkpoints on BEA-2019 and CoNLL-2014 with the metrics
-the corpora are officially scored with, and plots the F0.5 Pareto frontier.
-
-Every path is passed on the command line: there are no default datasets,
-checkpoint directories, output directories or caches. The code lives in the
-`gec_benchmark` package, split into corpus handling, checkpoint discovery,
-threshold tuning, inference caching and reporting.
+Benchmarks `gec-tagger` checkpoints across M2 corpora. Each checkpoint's
+inference thresholds are tuned on one corpus, then scored with `gec-scorer`
+for precision, recall and F0.5 and timed for throughput, with F0.5 plotted
+against speed.
 
 ## Install
 
+Requires Python 3.10+.
+
+Install with pip, or add it as a dependency:
+
 ```bash
-uv sync
+pip install git+https://github.com/scianek/gec-benchmark.git
+uv add git+https://github.com/scianek/gec-benchmark.git
 ```
+
+From a local checkout, `uv sync` installs the package and dependencies
+together. `gec-scorer` and `gec-tagger` are editable dependencies from
+`../gec-scorer` and `../gec-tagger`, so clone all three side by side.
+
+## Command line
+
+`gec-benchmark` has two subcommands, run in order: `tune`, then `benchmark`.
+The same commands are available as `python -m gec_benchmark`.
+
+| Option | Applies to | Description |
+| --- | --- | --- |
+| `--checkpoints` | both | Directory containing one run per checkpoint. Required. |
+| `--output` | both | Results directory (default `results`). |
+| `--batch-size` | both | Inference batch size (default `128`). |
+| `--tuning-data` | tune | Corpus to tune on, as `NAME GOLD_M2 METRIC`. Required. |
+| `--retune` | tune | Ignore stored thresholds in `<output>/tuning.json`. |
+| `--data` | benchmark | Corpus to score, as `NAME GOLD_M2 METRIC`; repeatable. Required. |
+| `--cache` | benchmark | Directory for cached corrections (default `cache/hypotheses`). |
+| `--force` | benchmark | Ignore cached corrections. |
+
+Corpora are passed as `NAME GOLD_M2 METRIC`:
+
+- `NAME` is a unique label (`[A-Za-z0-9][A-Za-z0-9_-]*`) used in tables, CSV
+  fields, cache files and plots.
+- `GOLD_M2` is the gold M2 file.
+- `METRIC` is `errant` or `m2` (MaxMatch).
+
+Checkpoints are run directories containing `model.safetensors`,
+`pytorch_model.bin`, `model.onnx` or `model_int8.onnx`; runs without weights
+are skipped.
 
 ## Tune
 
-Grid search each checkpoint's `keep_confidence` and `min_error_prob` on one
-dataset:
+Grid-search each checkpoint's `keep_confidence` and `min_error_prob` on one
+corpus:
 
 ```bash
-uv run gec-benchmark tune \
+gec-benchmark tune \
   --checkpoints ../gec-tagger/runs \
-  --bea ../data/wi+locness/m2/ABCN.dev.gold.bea19.m2 \
-  --conll ../data/conll14st-test-data/noalt/official-2014.combined.m2 \
-  --output results \
-  --tune-on bea
+  --tuning-data bea ../data/wi+locness/m2/ABCN.dev.gold.bea19.m2 errant
 ```
 
-`--bea` is the BEA-2019 dev M2 file and `--conll` the CoNLL-2014 M2 file; both
-are required because both are benchmarked. A checkpoint is a run directory
-holding model weights; runs without any are skipped.
-
 Tuning uses a 7 x 7 grid (0.0 to 0.6 in 0.1 steps for both thresholds,
-49 trials), maximizing F0.5 under the tuning dataset's metric. Winners are
-written to `<output>/tuning.json` after every checkpoint, so an interrupted
-tune keeps its finished work. `--retune` ignores stored thresholds and tunes
-everything again; `--tune-on conll` switches the tuning dataset.
+49 trials), maximizing F0.5. Results are written to
+`<output>/tuning.json` after each checkpoint, so an interrupted run keeps
+the finished checkpoints.
+Already-tuned checkpoints are skipped unless `--retune` is passed or the tuning
+corpus changes.
 
 ## Benchmark
 
+Score one or more corpora by repeating `--data`:
+
 ```bash
-uv run gec-benchmark benchmark \
+gec-benchmark benchmark \
   --checkpoints ../gec-tagger/runs \
-  --bea ../data/wi+locness/m2/ABCN.dev.gold.bea19.m2 \
-  --conll ../data/conll14st-test-data/noalt/official-2014.combined.m2 \
-  --output results \
-  --cache cache/hypotheses
+  --data bea ../data/wi+locness/m2/ABCN.dev.gold.bea19.m2 errant \
+  --data conll ../data/conll14st-test-data/noalt/official-2014.combined.m2 m2
 ```
 
-This reads `<output>/tuning.json` and refuses to run when a checkpoint has no
-stored thresholds, so reported numbers always come from tuned parameters.
-Corrections are cached per checkpoint, dataset and threshold pair under
-`--cache`, so a rerun only performs missing inference; `--force` ignores the
-cache.
+Every checkpoint must have an entry in `<output>/tuning.json`. Corrections are
+cached per checkpoint, corpus and threshold pair under `--cache`; `--force`
+ignores the cache.
+
+Throughput (word tokens per second) is measured on the first `--data` corpus
+at `--batch-size`. Timing covers only the correction passes (GPU-synchronized,
+excluding model loading, an 8-sentence warmup and scoring). Cached runs keep
+their recorded speed and are retimed once if the record is missing or from a
+different `--batch-size`.
+
+When the tuning corpus is also passed to `--data`, its F0.5 is marked as
+tuned in-sample in `results.md`.
 
 ## Metrics
 
-| Dataset | Metric |
-| --- | --- |
-| BEA-2019 | ERRANT |
-| CoNLL-2014 | MaxMatch (M2) |
-
-The M2 source sentences are passed to the tagger pretokenized, with five
-correction passes. Scores on the dataset used for tuning are tuned in-sample.
-Both subcommands accept `--batch-size` (default 128).
+For the shared tasks, the examples above score BEA-2019 dev with `errant`
+and CoNLL-2014 with `m2`.
+ERRANT re-extracts reference edits from the target sentences, matching
+published BEA-2019 numbers and `gec-tagger eval`. M2 source
+sentences are passed pretokenized with the default five correction passes.
 
 ## Output
 
-`<output>/results.md` and `<output>/results.csv` hold precision, recall and
-F0.5 for both datasets, the tuned thresholds and the tuning score; the CSV
-stores fractions. `<output>/pareto.png` plots BEA-2019 F0.5 against CoNLL-2014
-F0.5, and the frontier holds the checkpoints no other checkpoint beats on both
-scores.
+Written to `<output>/`:
+
+- `results.md` and `results.csv` store throughput, precision, recall and F0.5
+  per corpus, tuned thresholds and the tuning score. The Markdown table uses
+  percent and the CSV uses fractions.
+- `pareto-<name>.png` plots F0.5 against log-scale throughput per corpus,
+  with all checkpoints labelled and the Pareto frontier marked.
+
+The table and Pareto frontier are also printed to the terminal.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The unit tests need no data and write their fixtures to temporary directories.
+
+## License
+
+Released under the MIT license. See [LICENSE](LICENSE).
